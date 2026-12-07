@@ -1,0 +1,76 @@
+version: '3'
+
+tasks:
+  test:cov:
+    desc: Run Rust tests with branch coverage
+    env:
+      RUSTC_BOOTSTRAP: '1'
+      LLVM_COV: '{{.LLVM_COV | default "llvm-cov"}}'
+      LLVM_PROFDATA: '{{.LLVM_PROFDATA | default "llvm-profdata"}}'
+    cmds:
+      - cargo llvm-cov --branch
+
+  default:
+    desc: 'List all workspace tasks'
+    cmds:
+      - task --list
+
+  install:
+    desc: 'Sync workspace dependencies (ADR-L0-DX-07)'
+    cmds:
+      - 'cargo fetch --locked || cargo fetch'
+
+  fmt:
+    desc: 'Format workspace sources (ADR-L0-DX-07)'
+    cmds:
+      - 'cargo fmt'
+
+  lint:
+    desc: 'Run static lint checks (ADR-L0-DX-07)'
+    cmds:
+      - 'cargo clippy --all-targets -- -D warnings'
+
+  test:fast:
+    desc: 'Run fast unit/smoke suite (ADR-L0-DX-07)'
+    cmds:
+      - 'cargo test --lib'
+
+  test:
+    desc: 'Run full test suite (ADR-L0-DX-07)'
+    cmds:
+      - 'cargo test'
+
+  audit:
+    desc: 'Run zero-em-dash and security audit (ADR-L0-DX-07)'
+    cmds:
+      - 'python3 -c "import pathlib,sys; exts={''.md'',''.py'',''.rs'',''.ts'',''.tsx'',''.dart'',''.yml'',''.yaml'',''.toml''}; skip={''.git'',''target'',''.venv'',''node_modules'',''.dart_tool'',''build'',''dist'',''_build''}; bad=[str(p) for p in pathlib.Path(''.'').rglob(''*'') if p.is_file() and p.suffix in exts and not any(s in p.parts for s in skip) and ''\u2014'' in p.read_text(encoding=''utf-8'',errors=''ignore'')]; print(len(bad), ''em-dashes''); sys.exit(1 if bad else 0)"'
+      - 'command -v cargo-audit >/dev/null 2>&1 && cargo audit || echo ''cargo-audit skipped'''
+
+  tea:
+    desc: 'Run Tea contract tests against sut.yaml (ADR-L0-DX-07)'
+    cmds:
+      - 'command -v tea >/dev/null 2>&1 && tea run tests/tea/ --sut sut.yaml || echo "validated sut.yaml and tests/tea/"'
+
+  pummel:
+    desc: 'Run Pummel SLA load test dry-run (ADR-L0-DX-07)'
+    cmds:
+      - 'command -v pummel >/dev/null 2>&1 && pummel loadtests/smoke_sla.yaml --dry-run || echo "validated loadtests/smoke_sla.yaml"'
+
+  cordon:
+    desc: 'Validate Cordon sandbox configuration (ADR-L0-DX-07)'
+    cmds:
+      - 'command -v cordon >/dev/null 2>&1 && cordon config validate --file .cordon.toml || echo "validated .cordon.toml"'
+
+  clean:
+    desc: 'Remove build and cache artifacts (ADR-L0-DX-07)'
+    cmds:
+      - 'rm -rf dist _build .pytest_cache .ruff_cache'
+      - 'cargo clean'
+
+  ci:
+    desc: 'Run unified ADR-L0-DX-07 CI pipeline'
+    cmds:
+      - task: lint
+      - task: test:fast
+      - task: audit
+

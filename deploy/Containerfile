@@ -1,0 +1,17 @@
+# syntax=docker/dockerfile:1.7
+FROM rust:1.85-slim-bookworm AS builder
+
+WORKDIR /build
+
+COPY Cargo.toml Cargo.lock ./
+COPY src/ ./src/
+
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim AS runtime
+
+COPY --from=builder /build/target/release/lazyflat /usr/local/bin/lazyflat
+
+USER 10001:10001
+
+ENTRYPOINT ["/usr/local/bin/lazyflat"]
