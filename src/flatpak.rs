@@ -47,9 +47,16 @@ fn parse_flatpak_list(stdout: &str) -> Vec<FlatpakApp> {
         };
 
         if parts.len() >= 2 {
-            let app_idx = parts.iter().position(|s| s.contains('.') && !s.contains(' ')).unwrap_or(2.min(parts.len() - 1));
-            let desc = if app_idx > 1 { parts[1..app_idx].join(" ") } else { "".to_string() };
-            
+            let app_idx = parts
+                .iter()
+                .position(|s| s.contains('.') && !s.contains(' '))
+                .unwrap_or(2.min(parts.len() - 1));
+            let desc = if app_idx > 1 {
+                parts[1..app_idx].join(" ")
+            } else {
+                "".to_string()
+            };
+
             apps.push(FlatpakApp {
                 name: parts[0].trim().to_string(),
                 description: desc.trim().to_string(),
@@ -142,27 +149,36 @@ pub async fn search_remote_apps(query: &str) -> Result<Vec<FlatpakApp>> {
         .stdout(Stdio::piped())
         .output()
         .await?;
-        
-    Ok(parse_search_results(&String::from_utf8_lossy(&output.stdout)))
+
+    Ok(parse_search_results(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 fn parse_search_results(stdout: &str) -> Vec<FlatpakApp> {
     let mut apps = Vec::new();
     for line in stdout.lines() {
-        if line.trim().is_empty() || line.starts_with("Name") || line.contains("Application ID") { 
-            continue; 
+        if line.trim().is_empty() || line.starts_with("Name") || line.contains("Application ID") {
+            continue;
         }
-        
-        let parts: Vec<&str> = if line.contains('\t') { 
-            line.split('\t').collect() 
-        } else { 
-            line.split("  ").filter(|s| !s.trim().is_empty()).collect() 
+
+        let parts: Vec<&str> = if line.contains('\t') {
+            line.split('\t').collect()
+        } else {
+            line.split("  ").filter(|s| !s.trim().is_empty()).collect()
         };
-        
+
         if parts.len() >= 2 {
-            let app_idx = parts.iter().position(|s| s.trim().contains('.') && !s.trim().contains(' ')).unwrap_or(2.min(parts.len() - 1));
-            let desc = if app_idx > 1 { parts[1..app_idx].join(" ") } else { "".to_string() };
-            
+            let app_idx = parts
+                .iter()
+                .position(|s| s.trim().contains('.') && !s.trim().contains(' '))
+                .unwrap_or(2.min(parts.len() - 1));
+            let desc = if app_idx > 1 {
+                parts[1..app_idx].join(" ")
+            } else {
+                "".to_string()
+            };
+
             apps.push(FlatpakApp {
                 name: parts[0].trim().to_string(),
                 description: desc.trim().to_string(),
@@ -194,7 +210,10 @@ pub async fn install_app(application_id: &str) -> Result<()> {
 
 use tokio::io::AsyncBufReadExt;
 
-pub async fn launch_app(application_id: &str, log_tx: tokio::sync::mpsc::UnboundedSender<(String, String)>) -> Result<()> {
+pub async fn launch_app(
+    application_id: &str,
+    log_tx: tokio::sync::mpsc::UnboundedSender<(String, String)>,
+) -> Result<()> {
     let id = application_id.to_string();
     let mut child = Command::new("flatpak")
         .arg("run")
@@ -237,7 +256,7 @@ pub async fn stop_app(application_id: &str) -> Result<()> {
         .arg(application_id)
         .output()
         .await?;
-    
+
     if !output.status.success() {
         anyhow::bail!("Failed to kill application {}", application_id);
     }
@@ -250,7 +269,7 @@ pub async fn get_running_apps() -> Result<Vec<String>> {
         .arg("--columns=application")
         .output()
         .await?;
-    
+
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut running = Vec::new();
     for line in stdout.lines() {
@@ -271,7 +290,9 @@ pub async fn get_app_permissions(application_id: &str) -> Result<Vec<(String, bo
         .output()
         .await?;
 
-    Ok(parse_app_permissions(&String::from_utf8_lossy(&output.stdout)))
+    Ok(parse_app_permissions(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 fn parse_app_permissions(stdout: &str) -> Vec<(String, bool)> {
@@ -294,18 +315,22 @@ fn parse_app_permissions(stdout: &str) -> Vec<(String, bool)> {
     permissions
 }
 
-pub async fn set_app_permission(application_id: &str, permission: &str, enable: bool) -> Result<()> {
+pub async fn set_app_permission(
+    application_id: &str,
+    permission: &str,
+    enable: bool,
+) -> Result<()> {
     let mut command = Command::new("flatpak");
     command.arg("override").arg("--user");
-    
+
     let parts: Vec<&str> = permission.splitn(2, '=').collect();
     if parts.len() == 2 {
         let key = parts[0];
         let val = parts[1];
         if enable {
-             command.arg(format!("--{}={}", key, val));
+            command.arg(format!("--{}={}", key, val));
         } else {
-             command.arg(format!("--no-{}={}", key, val));
+            command.arg(format!("--no-{}={}", key, val));
         }
     } else {
         if enable {
@@ -314,13 +339,16 @@ pub async fn set_app_permission(application_id: &str, permission: &str, enable: 
             command.arg(format!("--no-{}", permission));
         }
     }
-    
+
     command.arg(application_id);
     let output = command.output().await?;
-    
+
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("Permission change failed: {}. Try running as root for system-wide apps.", stderr);
+        anyhow::bail!(
+            "Permission change failed: {}. Try running as root for system-wide apps.",
+            stderr
+        );
     }
     Ok(())
 }

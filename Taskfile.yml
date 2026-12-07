@@ -1,6 +1,15 @@
 version: '3'
 
 tasks:
+  test:cov:
+    desc: Run Rust tests with branch coverage
+    env:
+      RUSTC_BOOTSTRAP: '1'
+      LLVM_COV: '{{.LLVM_COV | default "llvm-cov"}}'
+      LLVM_PROFDATA: '{{.LLVM_PROFDATA | default "llvm-profdata"}}'
+    cmds:
+      - cargo llvm-cov --branch
+
   default:
     desc: 'List all workspace tasks'
     cmds:

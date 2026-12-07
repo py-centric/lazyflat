@@ -2,6 +2,7 @@
 schema_version = "1.0.0"
 
 [project]
+license = "Apache-2.0"
 name = "lazyflat"
 version = "0.1.0"
 layer = "layer0_foundations"
