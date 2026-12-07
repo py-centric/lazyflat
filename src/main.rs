@@ -1,12 +1,14 @@
+//! Terminal UI for managing Flatpak applications, remotes, and runtime logs.
+
 use anyhow::Result;
 use crossterm::{
     event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, MouseEventKind},
     execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{
-    backend::{Backend, CrosstermBackend},
     Terminal,
+    backend::{Backend, CrosstermBackend},
 };
 use std::io;
 
@@ -50,12 +52,16 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App, mut log_rx: tokio::sync::mpsc::UnboundedReceiver<(String, String)>) -> Result<()> {
+async fn run_app<B: Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    mut log_rx: tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
+) -> Result<()> {
     let mut last_refresh = std::time::Instant::now();
     loop {
         // Handle logs
         while let Ok((id, log)) = log_rx.try_recv() {
-            let logs = app.app_logs.entry(id).or_insert_with(Vec::new);
+            let logs = app.app_logs.entry(id).or_default();
             logs.push(log);
             if logs.len() > 500 {
                 logs.remove(0);
@@ -77,21 +83,20 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App, mut log_
             if let Some(id) = selected_id {
                 let arc_mutex = app.fetched_details.clone();
                 tokio::spawn(async move {
-                    if let Ok(info) = crate::flatpak::get_app_info(&id).await {
-                        if let Ok(mut g) = arc_mutex.lock() {
-                            *g = Some((id, info));
-                        }
+                    if let Ok(info) = crate::flatpak::get_app_info(&id).await
+                        && let Ok(mut g) = arc_mutex.lock()
+                    {
+                        *g = Some((id, info));
                     }
                 });
             }
         }
-        
-        if let Ok(mut g) = app.fetched_details.try_lock() {
-            if let Some((id, info)) = g.take() {
-                if Some(id) == app.current_info_id {
-                    app.details_info = Some(info);
-                }
-            }
+
+        if let Ok(mut g) = app.fetched_details.try_lock()
+            && let Some((id, info)) = g.take()
+            && Some(id) == app.current_info_id
+        {
+            app.details_info = Some(info);
         }
 
         let completion = if let Ok(mut g) = app.background_task_completed.lock() {
@@ -99,22 +104,21 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App, mut log_
         } else {
             None
         };
-        
-        if let Ok(mut g) = app.pending_search_results.lock() {
-            if let Some(res) = g.take() {
-                app.discover_results = res;
-            }
+
+        if let Ok(mut g) = app.pending_search_results.lock()
+            && let Some(res) = g.take()
+        {
+            app.discover_results = res;
         }
-        
-        if let Ok(mut g) = app.pending_permissions.lock() {
-            if let Some((id, perms)) = g.take() {
-                if Some(id) == app.get_selected_id() {
-                    app.permissions = perms;
-                    app.permissions_state.select(Some(0));
-                }
-            }
+
+        if let Ok(mut g) = app.pending_permissions.lock()
+            && let Some((id, perms)) = g.take()
+            && Some(id) == app.get_selected_id()
+        {
+            app.permissions = perms;
+            app.permissions_state.select(Some(0));
         }
-        
+
         if let Some(res) = completion {
             app.status_message = None;
             if let Err(e) = res {
@@ -144,34 +148,32 @@ async fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App, mut log_
                         }
                     }
                 }
-                Event::Mouse(mouse) => {
-                    match mouse.kind {
-                        MouseEventKind::ScrollDown => app.next_item(),
-                        MouseEventKind::ScrollUp => app.previous_item(),
-                        MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
-                            if mouse.row <= 2 {
-                                if mouse.column < 15 {
-                                    app.current_tab = Tab::UpToDate;
-                                } else if mouse.column < 35 {
-                                    app.current_tab = Tab::Updates;
-                                } else if mouse.column < 47 {
-                                    app.current_tab = Tab::Runtimes;
-                                } else {
-                                    app.current_tab = Tab::Discover;
-                                }
-                                app.table_state.select(Some(0));
-                            } else if mouse.row >= 4 {
-                                let visible_row = (mouse.row - 4) as usize;
-                                let offset = app.table_state.offset();
-                                let target = offset + visible_row;
-                                if target < app.get_current_list().len() {
-                                    app.table_state.select(Some(target));
-                                }
+                Event::Mouse(mouse) => match mouse.kind {
+                    MouseEventKind::ScrollDown => app.next_item(),
+                    MouseEventKind::ScrollUp => app.previous_item(),
+                    MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                        if mouse.row <= 2 {
+                            if mouse.column < 15 {
+                                app.current_tab = Tab::UpToDate;
+                            } else if mouse.column < 35 {
+                                app.current_tab = Tab::Updates;
+                            } else if mouse.column < 47 {
+                                app.current_tab = Tab::Runtimes;
+                            } else {
+                                app.current_tab = Tab::Discover;
+                            }
+                            app.table_state.select(Some(0));
+                        } else if mouse.row >= 4 {
+                            let visible_row = (mouse.row - 4) as usize;
+                            let offset = app.table_state.offset();
+                            let target = offset + visible_row;
+                            if target < app.get_current_list().len() {
+                                app.table_state.select(Some(target));
                             }
                         }
-                        _ => {}
                     }
-                }
+                    _ => {}
+                },
                 _ => {}
             }
         }

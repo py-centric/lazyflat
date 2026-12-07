@@ -1,11 +1,11 @@
 use anyhow::Result;
-use ratatui::widgets::TableState;
 use ratatui::crossterm::event::KeyCode;
+use ratatui::widgets::TableState;
 
 use crate::flatpak::{FlatpakApp, get_installed_apps, get_installed_runtimes, get_updates};
 
-use std::sync::{Arc, Mutex};
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Tab {
@@ -52,6 +52,7 @@ pub struct App {
     pub view_mode: ViewMode,
     pub permissions: Vec<(String, bool)>,
     pub permissions_state: TableState,
+    #[allow(clippy::type_complexity)]
     pub pending_permissions: Arc<Mutex<Option<(String, Vec<(String, bool)>)>>>,
     pub log_tx: tokio::sync::mpsc::UnboundedSender<(String, String)>,
 }
@@ -91,13 +92,15 @@ impl App {
 
     pub async fn refresh_data(&mut self) -> Result<()> {
         self.loading = true;
-        
+
         let installed = get_installed_apps().await.unwrap_or_default();
         match get_updates().await {
             Ok(updates) => {
-                let update_ids: HashSet<_> = updates.iter().map(|u| u.application_id.clone()).collect();
+                let update_ids: HashSet<_> =
+                    updates.iter().map(|u| u.application_id.clone()).collect();
                 self.updates = updates;
-                self.up_to_date_apps = installed.into_iter()
+                self.up_to_date_apps = installed
+                    .into_iter()
                     .filter(|a| !update_ids.contains(&a.application_id))
                     .collect();
             }
@@ -106,7 +109,7 @@ impl App {
                 self.up_to_date_apps = installed;
             }
         }
-        
+
         match get_installed_runtimes().await {
             Ok(runtimes) => {
                 self.runtimes = runtimes;
@@ -133,7 +136,7 @@ impl App {
         }
 
         self.loading = false;
-        
+
         // Reset selection bounds
         let len = self.get_current_list_len();
         if len > 0 {
@@ -147,7 +150,7 @@ impl App {
         } else {
             self.table_state.select(None);
         }
-        
+
         Ok(())
     }
 
@@ -161,7 +164,9 @@ impl App {
 
     pub fn get_selected_id(&self) -> Option<String> {
         let list = self.get_current_list();
-        self.table_state.selected().and_then(|i| list.get(i).map(|a| a.application_id.clone()))
+        self.table_state
+            .selected()
+            .and_then(|i| list.get(i).map(|a| a.application_id.clone()))
     }
 
     pub fn get_current_list(&self) -> Vec<FlatpakApp> {
@@ -173,12 +178,16 @@ impl App {
         };
 
         if self.search_query.is_empty() || self.current_tab == Tab::Discover {
-            list.iter().cloned().collect()
+            list.to_vec()
         } else {
             let q = self.search_query.to_lowercase();
-            list.iter().filter(|app| {
-                app.name.to_lowercase().contains(&q) || app.application_id.to_lowercase().contains(&q)
-            }).cloned().collect()
+            list.iter()
+                .filter(|app| {
+                    app.name.to_lowercase().contains(&q)
+                        || app.application_id.to_lowercase().contains(&q)
+                })
+                .cloned()
+                .collect()
         }
     }
 
@@ -237,94 +246,128 @@ impl App {
         };
         self.table_state.select(Some(i));
     }
-    
+
     pub fn uninstall_selected(&mut self) {
         let list = self.get_current_list();
-        if let Some(i) = self.table_state.selected() {
-            if i < list.len() {
-                let id = list[i].application_id.clone();
-                if self.status_message.is_some() { return; }
-                self.status_message = Some(format!("Uninstalling {}...", id));
-                let flag = self.background_task_completed.clone();
-                tokio::spawn(async move {
-                    let res = crate::flatpak::uninstall_app(&id).await.map_err(|e| e.to_string());
-                    if let Ok(mut g) = flag.lock() { *g = Some(res); }
-                });
+        if let Some(i) = self.table_state.selected()
+            && i < list.len()
+        {
+            let id = list[i].application_id.clone();
+            if self.status_message.is_some() {
+                return;
             }
+            self.status_message = Some(format!("Uninstalling {}...", id));
+            let flag = self.background_task_completed.clone();
+            tokio::spawn(async move {
+                let res = crate::flatpak::uninstall_app(&id)
+                    .await
+                    .map_err(|e| e.to_string());
+                if let Ok(mut g) = flag.lock() {
+                    *g = Some(res);
+                }
+            });
         }
     }
-    
+
     pub fn update_selected(&mut self) {
         let list = self.get_current_list();
-        if let Some(i) = self.table_state.selected() {
-            if i < list.len() {
-                let id = list[i].application_id.clone();
-                if self.status_message.is_some() { return; }
-                self.status_message = Some(format!("Updating {}...", id));
-                let flag = self.background_task_completed.clone();
-                tokio::spawn(async move {
-                    let res = crate::flatpak::update_app(&id).await.map_err(|e| e.to_string());
-                    if let Ok(mut g) = flag.lock() { *g = Some(res); }
-                });
+        if let Some(i) = self.table_state.selected()
+            && i < list.len()
+        {
+            let id = list[i].application_id.clone();
+            if self.status_message.is_some() {
+                return;
             }
+            self.status_message = Some(format!("Updating {}...", id));
+            let flag = self.background_task_completed.clone();
+            tokio::spawn(async move {
+                let res = crate::flatpak::update_app(&id)
+                    .await
+                    .map_err(|e| e.to_string());
+                if let Ok(mut g) = flag.lock() {
+                    *g = Some(res);
+                }
+            });
         }
     }
 
     pub fn update_all(&mut self) {
-        if self.status_message.is_some() { return; }
+        if self.status_message.is_some() {
+            return;
+        }
         self.status_message = Some("Updating all packages...".to_string());
         let flag = self.background_task_completed.clone();
         tokio::spawn(async move {
-            let res = crate::flatpak::update_all().await.map_err(|e| e.to_string());
-            if let Ok(mut g) = flag.lock() { *g = Some(res); }
+            let res = crate::flatpak::update_all()
+                .await
+                .map_err(|e| e.to_string());
+            if let Ok(mut g) = flag.lock() {
+                *g = Some(res);
+            }
         });
     }
 
     pub fn install_selected(&mut self) {
         let list = self.get_current_list();
-        if let Some(i) = self.table_state.selected() {
-            if i < list.len() {
-                let id = list[i].application_id.clone();
-                if self.status_message.is_some() { return; }
-                self.status_message = Some(format!("Installing {}...", id));
-                let flag = self.background_task_completed.clone();
-                tokio::spawn(async move {
-                    let res = crate::flatpak::install_app(&id).await.map_err(|e| e.to_string());
-                    if let Ok(mut g) = flag.lock() { *g = Some(res); }
-                });
+        if let Some(i) = self.table_state.selected()
+            && i < list.len()
+        {
+            let id = list[i].application_id.clone();
+            if self.status_message.is_some() {
+                return;
             }
+            self.status_message = Some(format!("Installing {}...", id));
+            let flag = self.background_task_completed.clone();
+            tokio::spawn(async move {
+                let res = crate::flatpak::install_app(&id)
+                    .await
+                    .map_err(|e| e.to_string());
+                if let Ok(mut g) = flag.lock() {
+                    *g = Some(res);
+                }
+            });
         }
     }
 
     pub fn launch_selected(&mut self) {
         let list = self.get_current_list();
-        if let Some(i) = self.table_state.selected() {
-            if i < list.len() {
-                let id = list[i].application_id.clone();
-                let tx = self.log_tx.clone();
-                let flag = self.background_task_completed.clone();
-                self.status_message = Some(format!("Launching {}...", id));
-                tokio::spawn(async move {
-                    let res = crate::flatpak::launch_app(&id, tx).await.map_err(|e| e.to_string());
-                    if let Ok(mut g) = flag.lock() { *g = Some(res); }
-                });
-            }
+        if let Some(i) = self.table_state.selected()
+            && i < list.len()
+        {
+            let id = list[i].application_id.clone();
+            let tx = self.log_tx.clone();
+            let flag = self.background_task_completed.clone();
+            self.status_message = Some(format!("Launching {}...", id));
+            tokio::spawn(async move {
+                let res = crate::flatpak::launch_app(&id, tx)
+                    .await
+                    .map_err(|e| e.to_string());
+                if let Ok(mut g) = flag.lock() {
+                    *g = Some(res);
+                }
+            });
         }
     }
 
     pub fn stop_selected(&mut self) {
         let list = self.get_current_list();
-        if let Some(i) = self.table_state.selected() {
-            if i < list.len() {
-                let id = list[i].application_id.clone();
-                if !self.running_ids.contains(&id) { return; }
-                let flag = self.background_task_completed.clone();
-                self.status_message = Some(format!("Stopping {}...", id));
-                tokio::spawn(async move {
-                    let res = crate::flatpak::stop_app(&id).await.map_err(|e| e.to_string());
-                    if let Ok(mut g) = flag.lock() { *g = Some(res); }
-                });
+        if let Some(i) = self.table_state.selected()
+            && i < list.len()
+        {
+            let id = list[i].application_id.clone();
+            if !self.running_ids.contains(&id) {
+                return;
             }
+            let flag = self.background_task_completed.clone();
+            self.status_message = Some(format!("Stopping {}...", id));
+            tokio::spawn(async move {
+                let res = crate::flatpak::stop_app(&id)
+                    .await
+                    .map_err(|e| e.to_string());
+                if let Ok(mut g) = flag.lock() {
+                    *g = Some(res);
+                }
+            });
         }
     }
 
@@ -334,26 +377,36 @@ impl App {
         } else if let Some(id) = self.get_selected_id() {
             self.view_mode = ViewMode::Logs;
             // Ensure we have an entry for logs
-            self.app_logs.entry(id).or_insert_with(Vec::new);
+            self.app_logs.entry(id).or_default();
         }
     }
 
     pub fn search_remote(&mut self, query: String) {
-        if self.status_message.is_some() || query.trim().is_empty() { return; }
+        if self.status_message.is_some() || query.trim().is_empty() {
+            return;
+        }
         self.status_message = Some(format!("Searching remote for '{}'...", query));
         self.discover_results.clear();
-        
+
         let pending = self.pending_search_results.clone();
         let flag = self.background_task_completed.clone();
         tokio::spawn(async move {
-            let res = crate::flatpak::search_remote_apps(&query).await.map_err(|e| e.to_string());
+            let res = crate::flatpak::search_remote_apps(&query)
+                .await
+                .map_err(|e| e.to_string());
             match res {
                 Ok(apps) => {
-                    if let Ok(mut g) = pending.lock() { *g = Some(apps); }
-                    if let Ok(mut g) = flag.lock() { *g = Some(Ok(())); }
+                    if let Ok(mut g) = pending.lock() {
+                        *g = Some(apps);
+                    }
+                    if let Ok(mut g) = flag.lock() {
+                        *g = Some(Ok(()));
+                    }
                 }
                 Err(e) => {
-                    if let Ok(mut g) = flag.lock() { *g = Some(Err(e)); }
+                    if let Ok(mut g) = flag.lock() {
+                        *g = Some(Err(e));
+                    }
                 }
             }
         });
@@ -361,33 +414,33 @@ impl App {
 
     pub fn toggle_permissions_view(&mut self) {
         if self.view_mode == ViewMode::List {
-            if let Some(id) = self.get_selected_id() {
-                if self.is_installed(&id) {
-                    self.view_mode = ViewMode::Permissions;
-                    self.status_message = Some(format!("Loading permissions for {}...", id));
-                    let flag = self.background_task_completed.clone();
-                    let pending = self.pending_permissions.clone();
-                    
-                    let id_clone = id.clone();
-                    tokio::spawn(async move {
-                        let res = crate::flatpak::get_app_permissions(&id_clone).await;
-                        match res {
-                            Ok(perms) => {
-                                if let Ok(mut g) = pending.lock() {
-                                    *g = Some((id_clone, perms));
-                                }
-                                if let Ok(mut g) = flag.lock() {
-                                    *g = Some(Ok(()));
-                                }
+            if let Some(id) = self.get_selected_id()
+                && self.is_installed(&id)
+            {
+                self.view_mode = ViewMode::Permissions;
+                self.status_message = Some(format!("Loading permissions for {}...", id));
+                let flag = self.background_task_completed.clone();
+                let pending = self.pending_permissions.clone();
+
+                let id_clone = id.clone();
+                tokio::spawn(async move {
+                    let res = crate::flatpak::get_app_permissions(&id_clone).await;
+                    match res {
+                        Ok(perms) => {
+                            if let Ok(mut g) = pending.lock() {
+                                *g = Some((id_clone, perms));
                             }
-                            Err(e) => {
-                                if let Ok(mut g) = flag.lock() {
-                                    *g = Some(Err(e.to_string()));
-                                }
+                            if let Ok(mut g) = flag.lock() {
+                                *g = Some(Ok(()));
                             }
                         }
-                    });
-                }
+                        Err(e) => {
+                            if let Ok(mut g) = flag.lock() {
+                                *g = Some(Err(e.to_string()));
+                            }
+                        }
+                    }
+                });
             }
         } else {
             self.view_mode = ViewMode::List;
@@ -418,7 +471,13 @@ impl App {
                     let len = self.permissions.len();
                     if len > 0 {
                         let i = match self.permissions_state.selected() {
-                            Some(i) => if i >= len - 1 { 0 } else { i + 1 },
+                            Some(i) => {
+                                if i >= len - 1 {
+                                    0
+                                } else {
+                                    i + 1
+                                }
+                            }
                             None => 0,
                         };
                         self.permissions_state.select(Some(i));
@@ -428,7 +487,13 @@ impl App {
                     let len = self.permissions.len();
                     if len > 0 {
                         let i = match self.permissions_state.selected() {
-                            Some(i) => if i == 0 { len - 1 } else { i - 1 },
+                            Some(i) => {
+                                if i == 0 {
+                                    len - 1
+                                } else {
+                                    i - 1
+                                }
+                            }
                             None => 0,
                         };
                         self.permissions_state.select(Some(i));
@@ -461,7 +526,7 @@ impl App {
             }
             KeyCode::Char('r') => {
                 // Return false to indicate async refresh needed or just return None
-                return Some(false); 
+                return Some(false);
             }
             KeyCode::Right | KeyCode::Char('l') => self.next_tab(),
             KeyCode::Left | KeyCode::Char('h') => self.previous_tab(),
@@ -487,7 +552,10 @@ impl App {
     pub fn handle_search_key(&mut self, code: KeyCode) {
         match code {
             KeyCode::Esc | KeyCode::Enter => {
-                if self.current_tab == Tab::Discover && code == KeyCode::Enter && !self.search_query.trim().is_empty() {
+                if self.current_tab == Tab::Discover
+                    && code == KeyCode::Enter
+                    && !self.search_query.trim().is_empty()
+                {
                     let q = self.search_query.clone();
                     self.search_remote(q);
                 }
@@ -506,26 +574,32 @@ impl App {
     }
 
     pub fn toggle_selected_permission(&mut self) {
-        if self.view_mode != ViewMode::Permissions { return; }
-        if let Some(i) = self.permissions_state.selected() {
-            if i < self.permissions.len() {
-                let (perm, enabled) = self.permissions[i].clone();
-                let app_id = match self.get_selected_id() {
-                    Some(id) => id,
-                    None => return,
-                };
-                
-                let new_state = !enabled;
-                self.status_message = Some(format!("{} permission {}...", if new_state { "Enabling" } else { "Disabling" }, perm));
-                
-                let flag = self.background_task_completed.clone();
-                tokio::spawn(async move {
-                    let res = crate::flatpak::set_app_permission(&app_id, &perm, new_state).await;
-                    if let Ok(mut g) = flag.lock() {
-                        *g = Some(res.map_err(|e| e.to_string()));
-                    }
-                });
-            }
+        if self.view_mode != ViewMode::Permissions {
+            return;
+        }
+        if let Some(i) = self.permissions_state.selected()
+            && i < self.permissions.len()
+        {
+            let (perm, enabled) = self.permissions[i].clone();
+            let app_id = match self.get_selected_id() {
+                Some(id) => id,
+                None => return,
+            };
+
+            let new_state = !enabled;
+            self.status_message = Some(format!(
+                "{} permission {}...",
+                if new_state { "Enabling" } else { "Disabling" },
+                perm
+            ));
+
+            let flag = self.background_task_completed.clone();
+            tokio::spawn(async move {
+                let res = crate::flatpak::set_app_permission(&app_id, &perm, new_state).await;
+                if let Ok(mut g) = flag.lock() {
+                    *g = Some(res.map_err(|e| e.to_string()));
+                }
+            });
         }
     }
 }
@@ -540,15 +614,15 @@ mod tests {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
         let mut app = App::new(tx);
         app.up_to_date_apps = vec![
-            FlatpakApp { 
-                name: "Alpha".to_string(), 
-                application_id: "org.alpha.App".to_string(), 
-                ..Default::default() 
+            FlatpakApp {
+                name: "Alpha".to_string(),
+                application_id: "org.alpha.App".to_string(),
+                ..Default::default()
             },
-            FlatpakApp { 
-                name: "Beta".to_string(), 
-                application_id: "org.beta.App".to_string(), 
-                ..Default::default() 
+            FlatpakApp {
+                name: "Beta".to_string(),
+                application_id: "org.beta.App".to_string(),
+                ..Default::default()
             },
         ];
         app.updates = app.up_to_date_apps.clone();
@@ -571,7 +645,7 @@ mod tests {
         assert_eq!(app.current_tab, Tab::Discover);
         app.next_tab();
         assert_eq!(app.current_tab, Tab::UpToDate);
-        
+
         app.previous_tab();
         assert_eq!(app.current_tab, Tab::Discover);
     }
@@ -621,25 +695,25 @@ mod tests {
     #[tokio::test]
     async fn test_handle_normal_key() {
         let mut app = create_test_app();
-        
+
         // Tab navigation
         app.handle_normal_key(KeyCode::Right);
         assert_eq!(app.current_tab, Tab::Updates);
-        
+
         // Item navigation
         app.handle_normal_key(KeyCode::Down);
         assert_eq!(app.table_state.selected(), Some(1));
-        
+
         // Help toggle
         app.handle_normal_key(KeyCode::Char('?'));
         assert!(app.show_help);
         app.handle_normal_key(KeyCode::Char('q'));
         assert!(!app.show_help);
-        
+
         // Mode switch to Permissions
         app.handle_normal_key(KeyCode::Char('p'));
         assert_eq!(app.view_mode, ViewMode::Permissions);
-        
+
         // Quit intent
         assert_eq!(app.handle_normal_key(KeyCode::Char('q')), None); // In permissions mode it toggles back
         assert_eq!(app.view_mode, ViewMode::List);
@@ -650,15 +724,15 @@ mod tests {
     fn test_handle_search_key() {
         let mut app = create_test_app();
         app.input_mode = InputMode::Search;
-        
+
         app.handle_search_key(KeyCode::Char('f'));
         app.handle_search_key(KeyCode::Char('o'));
         app.handle_search_key(KeyCode::Char('o'));
         assert_eq!(app.search_query, "foo");
-        
+
         app.handle_search_key(KeyCode::Backspace);
         assert_eq!(app.search_query, "fo");
-        
+
         app.handle_search_key(KeyCode::Enter);
         assert_eq!(app.input_mode, InputMode::Normal);
     }

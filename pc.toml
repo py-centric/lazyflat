@@ -1,0 +1,31 @@
+# PyCentric Workspace Configuration (ADR-L0-CLI-01, ADR-L0-DX-07)
+schema_version = "1.0.0"
+
+[project]
+license = "Apache-2.0"
+name = "lazyflat"
+version = "0.1.0"
+layer = "layer0_foundations"
+kind = "rust-cli"
+
+[toolchain]
+task = ">=3.38.0"
+rust = ">=1.85"
+
+[sandbox]
+profile = "package-build"
+config = ".cordon.toml"
+tier = "tier0"
+
+[tasks]
+install = "install"
+fmt = "fmt"
+lint = "lint"
+"test:fast" = "test:fast"
+test = "test"
+audit = "audit"
+tea = "tea"
+pummel = "pummel"
+cordon = "cordon"
+clean = "clean"
+ci = "ci"
