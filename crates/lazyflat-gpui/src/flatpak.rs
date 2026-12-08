@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-//! Flatpak discovery, permission parser, toggle preview command builder,
-//! sandbox risk scorer, and one-click launcher for `lazyflat-gpui`.
+//! Flatpak discovery, permission parser, update/search parsers, toggle preview
+//! command builder, sandbox risk scorer, and one-click launcher for `lazyflat-gpui`.
 
 use std::process::{Command, Stdio};
 
@@ -73,6 +73,9 @@ pub struct FlatpakAppRecord {
     pub app_id: String,
     pub version: String,
     pub branch: String,
+    pub origin: String,
+    pub is_runtime: bool,
+    pub update_available: Option<String>,
     pub permissions: Vec<PermissionEntry>,
     pub from_host: bool,
 }
@@ -102,20 +105,51 @@ impl FlatpakAppRecord {
     pub fn override_preview_command(&self) -> String {
         let mut flags = Vec::new();
         for p in &self.permissions {
-            flags.push(format!("{}={}", p.category.override_flag(p.enabled), p.token));
+            flags.push(format!(
+                "{}={}",
+                p.category.override_flag(p.enabled),
+                p.token
+            ));
         }
         if flags.is_empty() {
             format!("flatpak override --user {}", self.app_id)
         } else {
-            format!("flatpak override --user {} {}", flags.join(" "), self.app_id)
+            format!(
+                "flatpak override --user {} {}",
+                flags.join(" "),
+                self.app_id
+            )
         }
     }
+}
+
+/// A pending Flatpak update reported by `flatpak remote-ls --updates`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateEntry {
+    pub name: String,
+    pub app_id: String,
+    pub version: String,
+    pub branch: String,
+    pub origin: String,
+}
+
+/// A Flathub search result reported by `flatpak search`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FlathubSearchResult {
+    pub name: String,
+    pub description: String,
+    pub app_id: String,
+    pub version: String,
+    pub branch: String,
+    pub remotes: String,
 }
 
 fn weight_and_note(cat: PermissionCategory, token: &str) -> (u8, &'static str) {
     match cat {
         PermissionCategory::Filesystem => match token {
-            "host" | "host-os" | "host-etc" => (35, "Broad host filesystem access; high sandbox escape risk"),
+            "host" | "host-os" | "host-etc" => {
+                (35, "Broad host filesystem access; high sandbox escape risk")
+            }
             "home" => (20, "Full user HOME directory read/write exposure"),
             t if t.ends_with(":ro") => (5, "Read-only scoped directory mount"),
             _ => (10, "Scoped user directory mount"),
@@ -183,8 +217,8 @@ pub fn parse_permissions_ini(raw: &str) -> Vec<PermissionEntry> {
     entries
 }
 
-/// Parse `flatpak list --app --columns=name,description,application,version,branch`.
-pub fn parse_flatpak_list(stdout: &str) -> Vec<FlatpakAppRecord> {
+/// Parse `flatpak list --columns=name,description,application,version,branch,origin`.
+pub fn parse_flatpak_list(stdout: &str, is_runtime: bool) -> Vec<FlatpakAppRecord> {
     let mut apps = Vec::new();
     for line in stdout.lines() {
         if line.trim().is_empty() {
@@ -193,12 +227,22 @@ pub fn parse_flatpak_list(stdout: &str) -> Vec<FlatpakAppRecord> {
         let parts: Vec<&str> = line.split('\t').collect();
         if parts.len() >= 3 {
             let app_id = parts[2].trim().to_string();
+            let origin = parts
+                .get(5)
+                .copied()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("flathub")
+                .to_string();
             apps.push(FlatpakAppRecord {
                 name: parts[0].trim().to_string(),
                 description: parts[1].trim().to_string(),
                 app_id,
                 version: parts.get(3).copied().unwrap_or("").trim().to_string(),
                 branch: parts.get(4).copied().unwrap_or("stable").trim().to_string(),
+                origin,
+                is_runtime,
+                update_available: None,
                 permissions: Vec::new(),
                 from_host: true,
             });
@@ -207,29 +251,88 @@ pub fn parse_flatpak_list(stdout: &str) -> Vec<FlatpakAppRecord> {
     apps
 }
 
-/// Discover installed Flatpak apps from the local system, loading real permissions
-/// for each app. Falls back to representative demo apps if no Flatpaks are installed.
+/// Parse `flatpak remote-ls --updates --columns=name,application,version,branch,origin`.
+pub fn parse_flatpak_updates(stdout: &str) -> Vec<UpdateEntry> {
+    let mut updates = Vec::new();
+    for line in stdout.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() >= 2 {
+            updates.push(UpdateEntry {
+                name: parts[0].trim().to_string(),
+                app_id: parts[1].trim().to_string(),
+                version: parts.get(2).copied().unwrap_or("latest").trim().to_string(),
+                branch: parts.get(3).copied().unwrap_or("stable").trim().to_string(),
+                origin: parts
+                    .get(4)
+                    .copied()
+                    .unwrap_or("flathub")
+                    .trim()
+                    .to_string(),
+            });
+        }
+    }
+    updates
+}
+
+/// Parse `flatpak search --columns=name,description,application,version,branch,remotes`.
+pub fn parse_flathub_search(stdout: &str) -> Vec<FlathubSearchResult> {
+    let mut results = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("no matches found") {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() >= 3 {
+            results.push(FlathubSearchResult {
+                name: parts[0].trim().to_string(),
+                description: parts[1].trim().to_string(),
+                app_id: parts[2].trim().to_string(),
+                version: parts.get(3).copied().unwrap_or("").trim().to_string(),
+                branch: parts.get(4).copied().unwrap_or("stable").trim().to_string(),
+                remotes: parts
+                    .get(5)
+                    .copied()
+                    .unwrap_or("flathub")
+                    .trim()
+                    .to_string(),
+            });
+        }
+    }
+    results
+}
+
+/// Discover installed Flatpak apps and runtimes from the local system, loading real
+/// permissions for each app. Falls back to representative demo records if unavailable.
 pub fn load_installed_flatpaks() -> (Vec<FlatpakAppRecord>, String) {
-    let output = Command::new("flatpak")
+    let app_output = Command::new("flatpak")
         .args([
             "list",
             "--app",
-            "--columns=name,description,application,version,branch",
+            "--columns=name,description,application,version,branch,origin",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output();
 
-    match output {
+    let runtime_output = Command::new("flatpak")
+        .args([
+            "list",
+            "--runtime",
+            "--columns=name,description,application,version,branch,origin",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output();
+
+    match app_output {
         Ok(out) if out.status.success() => {
-            let mut apps = parse_flatpak_list(&String::from_utf8_lossy(&out.stdout));
-            if apps.is_empty() {
-                return (
-                    sample_flatpak_apps(),
-                    "No host Flatpaks installed - displaying reference sandbox audit catalog".to_string(),
-                );
-            }
-            for app in &mut apps {
+            let mut records = parse_flatpak_list(&String::from_utf8_lossy(&out.stdout), false);
+            let app_count = records.len();
+            for app in &mut records {
                 if let Ok(perm_out) = Command::new("flatpak")
                     .args(["info", "--show-permissions", &app.app_id])
                     .stdout(Stdio::piped())
@@ -241,8 +344,25 @@ pub fn load_installed_flatpaks() -> (Vec<FlatpakAppRecord>, String) {
                         parse_permissions_ini(&String::from_utf8_lossy(&perm_out.stdout));
                 }
             }
-            let count = apps.len();
-            (apps, format!("Loaded {count} installed Flatpak apps from host"))
+            let mut runtime_count = 0usize;
+            if let Ok(rt_out) = runtime_output
+                && rt_out.status.success()
+            {
+                let rts = parse_flatpak_list(&String::from_utf8_lossy(&rt_out.stdout), true);
+                runtime_count = rts.len();
+                records.extend(rts);
+            }
+            if records.is_empty() {
+                return (
+                    sample_flatpak_apps(),
+                    "No host Flatpaks installed - displaying reference sandbox audit catalog"
+                        .to_string(),
+                );
+            }
+            (
+                records,
+                format!("Loaded {app_count} apps and {runtime_count} runtimes from host"),
+            )
         }
         _ => (
             sample_flatpak_apps(),
@@ -262,7 +382,7 @@ pub fn launch_flatpak_app(app_id: &str) -> Result<u32, String> {
         .map_err(|e| format!("failed to launch {app_id}: {e}"))
 }
 
-/// Representative fallback apps used in tests or when no host Flatpaks exist.
+/// Representative fallback records used in tests or when no host Flatpaks exist.
 pub fn sample_flatpak_apps() -> Vec<FlatpakAppRecord> {
     vec![
         FlatpakAppRecord {
@@ -271,6 +391,9 @@ pub fn sample_flatpak_apps() -> Vec<FlatpakAppRecord> {
             app_id: "org.mozilla.firefox".to_string(),
             version: "136.0".to_string(),
             branch: "stable".to_string(),
+            origin: "flathub".to_string(),
+            is_runtime: false,
+            update_available: Some("136.0.1".to_string()),
             permissions: parse_permissions_ini(
                 "[Context]\nshared=network;ipc;\nsockets=wayland;fallback-x11;pulseaudio;\ndevices=dri;\nfilesystems=xdg-download;\n",
             ),
@@ -282,6 +405,9 @@ pub fn sample_flatpak_apps() -> Vec<FlatpakAppRecord> {
             app_id: "com.visualstudio.code".to_string(),
             version: "1.98.0".to_string(),
             branch: "stable".to_string(),
+            origin: "flathub".to_string(),
+            is_runtime: false,
+            update_available: None,
             permissions: parse_permissions_ini(
                 "[Context]\nshared=network;ipc;\nsockets=x11;session-bus;ssh-auth;\ndevices=all;\nfilesystems=host;home;\n",
             ),
@@ -293,9 +419,24 @@ pub fn sample_flatpak_apps() -> Vec<FlatpakAppRecord> {
             app_id: "com.github.tchx84.Flatseal".to_string(),
             version: "2.3.0".to_string(),
             branch: "stable".to_string(),
+            origin: "flathub".to_string(),
+            is_runtime: false,
+            update_available: None,
             permissions: parse_permissions_ini(
                 "[Context]\nsockets=wayland;\nfilesystems=xdg-data/flatpak/overrides:create;\n",
             ),
+            from_host: false,
+        },
+        FlatpakAppRecord {
+            name: "Freedesktop Platform".to_string(),
+            description: "Shared Flatpak runtime libraries".to_string(),
+            app_id: "org.freedesktop.Platform".to_string(),
+            version: "24.08".to_string(),
+            branch: "24.08".to_string(),
+            origin: "flathub".to_string(),
+            is_runtime: true,
+            update_available: Some("24.08.15".to_string()),
+            permissions: Vec::new(),
             from_host: false,
         },
     ]
@@ -307,20 +448,28 @@ mod tests {
 
     #[test]
     fn parses_permissions_and_scores_risk() {
-        let ini = "[Context]\nshared=network;ipc;\nsockets=x11;wayland;\ndevices=all;\nfilesystems=host;xdg-download:ro;\n";
+        let ini = "[Context]\nshared=network;ipc;other;\nsockets=x11;wayland;system-bus;pulseaudio;ssh-auth;\ndevices=all;dri;kvm;\nfilesystems=host;home;xdg-download:ro;!xdg-music;\n";
         let perms = parse_permissions_ini(ini);
-        assert_eq!(perms.len(), 7);
+        assert_eq!(perms.len(), 15);
+        assert!(perms.iter().any(|p| p.token == "xdg-music" && !p.enabled));
         let app = FlatpakAppRecord {
             name: "Test".to_string(),
             description: "Desc".to_string(),
             app_id: "org.example.Test".to_string(),
             version: "1.0".to_string(),
             branch: "stable".to_string(),
+            origin: "flathub".to_string(),
+            is_runtime: false,
+            update_available: None,
             permissions: perms,
             from_host: false,
         };
         assert!(app.risk_score() >= 75);
         assert_eq!(app.risk_level(), RiskLevel::Critical);
+        assert_eq!(RiskLevel::Low.label(), "LOW");
+        assert_eq!(RiskLevel::Medium.label(), "MEDIUM");
+        assert_eq!(RiskLevel::High.label(), "HIGH");
+        assert_eq!(RiskLevel::Critical.label(), "CRITICAL");
     }
 
     #[test]
@@ -337,13 +486,31 @@ mod tests {
         let cmd = code.override_preview_command();
         assert!(cmd.contains("--nofilesystem=host"));
         assert!(cmd.contains("--nodevice=all"));
+
+        // Runtime with no permissions still formats a clean command
+        assert_eq!(
+            apps[3].override_preview_command(),
+            "flatpak override --user org.freedesktop.Platform"
+        );
     }
 
     #[test]
-    fn parses_tab_separated_flatpak_list() {
-        let out = "Firefox\tWeb Browser\torg.mozilla.firefox\t136.0\tstable\n";
-        let apps = parse_flatpak_list(out);
+    fn parses_tab_separated_list_updates_and_flathub_search() {
+        let out = "Firefox\tWeb Browser\torg.mozilla.firefox\t136.0\tstable\tflathub\n\n";
+        let apps = parse_flatpak_list(out, false);
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].app_id, "org.mozilla.firefox");
+        assert_eq!(apps[0].origin, "flathub");
+        assert!(!apps[0].is_runtime);
+
+        let upd = parse_flatpak_updates("Firefox\torg.mozilla.firefox\t136.0.1\tstable\tflathub\n");
+        assert_eq!(upd.len(), 1);
+        assert_eq!(upd[0].version, "136.0.1");
+
+        let search = parse_flathub_search(
+            "No matches found\nVLC\tMedia Player\torg.videolan.VLC\t3.0.21\tstable\tflathub\n",
+        );
+        assert_eq!(search.len(), 1);
+        assert_eq!(search[0].app_id, "org.videolan.VLC");
     }
 }
