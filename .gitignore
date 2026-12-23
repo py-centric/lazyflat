@@ -2,3 +2,13 @@
 target/
 dist/
 *.AppImage
+
+# OSS publish hygiene
+tea.db-shm
+tea.db-wal
+.opencode/
+.idea/
+.env
+.env.local
+*.key
+*.pem
